@@ -65,7 +65,12 @@ func (s *ICQService) DeleteMsgReq(ctx context.Context, instance *state.SessionIn
 }
 
 func (s *ICQService) FindByICQName(ctx context.Context, instance *state.SessionInstance, inFrame wire.SNACFrame, inBody wire.ICQ_0x07D0_0x0515_DBQueryMetaReqSearchByDetails, seq uint16) error {
-	res, err := s.userFinder.FindByICQName(ctx, inBody.FirstName, inBody.LastName, inBody.NickName)
+	// The client sends search terms as Windows-1251; decode to UTF-8 to match
+	// names stored in the database.
+	res, err := s.userFinder.FindByICQName(ctx,
+		wire.DecodeCP1251Str(inBody.FirstName),
+		wire.DecodeCP1251Str(inBody.LastName),
+		wire.DecodeCP1251Str(inBody.NickName))
 
 	if err != nil {
 		s.logger.Error("FindByICQName failed", "err", err.Error())
@@ -151,13 +156,18 @@ func (s *ICQService) FindByWhitePages2(ctx context.Context, instance *state.Sess
 	if uin, ok := inBody.Uint32LE(wire.ICQTLVTagsUIN); ok {
 		criteria.UIN = &uin
 	}
+	// Search terms arrive as Windows-1251 from classic ICQ clients; decode to
+	// UTF-8 so they match names stored in the database.
 	if sNick, ok := inBody.ICQString(wire.ICQTLVTagsNickname); ok {
+		sNick = wire.DecodeCP1251Str(sNick)
 		criteria.NickName = &sNick
 	}
 	if sFirst, ok := inBody.ICQString(wire.ICQTLVTagsFirstName); ok {
+		sFirst = wire.DecodeCP1251Str(sFirst)
 		criteria.FirstName = &sFirst
 	}
 	if sLast, ok := inBody.ICQString(wire.ICQTLVTagsLastName); ok {
+		sLast = wire.DecodeCP1251Str(sLast)
 		criteria.LastName = &sLast
 	}
 	if sEmail, ok := inBody.ICQString(wire.ICQTLVTagsEmail); ok {
@@ -181,9 +191,11 @@ func (s *ICQService) FindByWhitePages2(ctx context.Context, instance *state.Sess
 		criteria.SpokenLanguage = &lang
 	}
 	if city, ok := inBody.ICQString(wire.ICQTLVTagsHomeCityName); ok {
+		city = wire.DecodeCP1251Str(city)
 		criteria.City = &city
 	}
 	if st, ok := inBody.ICQString(wire.ICQTLVTagsHomeStateAbbr); ok {
+		st = wire.DecodeCP1251Str(st)
 		criteria.State = &st
 	}
 	if cc, ok := inBody.Uint16LE(wire.ICQTLVTagsHomeCountryCode); ok {
@@ -266,10 +278,11 @@ func (s *ICQService) FindByWhitePages2(ctx context.Context, instance *state.Sess
 		criteria.AnyKeyword = &kw
 	}
 
+	// Directory accounts are bridge-backed (the person is reachable via the
+	// gateway even when the proxy account has no live OSCAR session), so they
+	// must be discoverable regardless of the client's "online users only"
+	// flag. Never restrict search results to online users.
 	onlineOnly := false
-	if f, ok := inBody.Uint8(wire.ICQTLVTagsSearchOnlineUsersFlag); ok && f != 0 {
-		onlineOnly = true
-	}
 
 	users, err := s.userFinder.SearchICQUsers(ctx, criteria)
 	if err != nil {
@@ -925,9 +938,9 @@ func (s *ICQService) ShortUserInfo(ctx context.Context, instance *state.SessionI
 		},
 		ReqSubType: wire.ICQDBQueryMetaReplyShortInfo,
 		Success:    wire.ICQStatusCodeOK,
-		Nickname:   user.ICQInfo.Basic.Nickname,
-		FirstName:  user.ICQInfo.Basic.FirstName,
-		LastName:   user.ICQInfo.Basic.LastName,
+		Nickname:   wire.EncodeCP1251Str(user.ICQInfo.Basic.Nickname),
+		FirstName:  wire.EncodeCP1251Str(user.ICQInfo.Basic.FirstName),
+		LastName:   wire.EncodeCP1251Str(user.ICQInfo.Basic.LastName),
 		Email:      user.ICQInfo.Basic.EmailAddress,
 		Gender:     uint8(user.ICQInfo.More.Gender),
 	}
@@ -966,12 +979,12 @@ func (s *ICQService) userInfo(ctx context.Context, instance *state.SessionInstan
 		},
 		ReqSubType:  wire.ICQDBQueryMetaReplyBasicInfo,
 		Success:     wire.ICQStatusCodeOK,
-		Nickname:    user.ICQInfo.Basic.Nickname,
-		FirstName:   user.ICQInfo.Basic.FirstName,
-		LastName:    user.ICQInfo.Basic.LastName,
+		Nickname:    wire.EncodeCP1251Str(user.ICQInfo.Basic.Nickname),
+		FirstName:   wire.EncodeCP1251Str(user.ICQInfo.Basic.FirstName),
+		LastName:    wire.EncodeCP1251Str(user.ICQInfo.Basic.LastName),
 		Email:       user.ICQInfo.Basic.EmailAddress,
-		City:        user.ICQInfo.Basic.City,
-		State:       user.ICQInfo.Basic.State,
+		City:        wire.EncodeCP1251Str(user.ICQInfo.Basic.City),
+		State:       wire.EncodeCP1251Str(user.ICQInfo.Basic.State),
 		Phone:       user.ICQInfo.Basic.Phone,
 		Fax:         user.ICQInfo.Basic.Fax,
 		Address:     user.ICQInfo.Basic.Address,
@@ -1305,11 +1318,13 @@ func (s *ICQService) reqAck(ctx context.Context, instance *state.SessionInstance
 func (s *ICQService) createResult(res state.User) wire.ICQUserSearchRecord {
 	uin, _ := strconv.Atoi(res.IdentScreenName.String())
 
+	// Classic ICQ clients render these fields as single-byte Windows-1251, not
+	// UTF-8, so encode names/email to CP1251 for correct display.
 	searchRecord := wire.ICQUserSearchRecord{
 		UIN:       uint32(uin),
-		Nickname:  res.ICQInfo.Basic.Nickname,
-		FirstName: res.ICQInfo.Basic.FirstName,
-		LastName:  res.ICQInfo.Basic.LastName,
+		Nickname:  wire.EncodeCP1251Str(res.ICQInfo.Basic.Nickname),
+		FirstName: wire.EncodeCP1251Str(res.ICQInfo.Basic.FirstName),
+		LastName:  wire.EncodeCP1251Str(res.ICQInfo.Basic.LastName),
 		Email:     res.ICQInfo.Basic.EmailAddress,
 		Gender:    uint8(res.ICQInfo.More.Gender),
 		Age:       res.Age(s.timeNow),

@@ -278,7 +278,23 @@ func (h *OSCARBridgeHandler) parseBoolParam(value string) bool {
 
 // returnExistingBridge returns details for an existing OSCAR bridge.
 func (h *OSCARBridgeHandler) returnExistingBridge(w http.ResponseWriter, r *http.Request, session *state.WebAPISession) {
-	// Reuse the bridge details recorded on the session by StartOSCARSession.
+	// A session created via /aim/startSession already owns an OSCAR (BOS)
+	// session but never recorded a BOS auth cookie. Native OSCAR clients
+	// (libpurple/Adium/Pidgin) reach startOSCARSession without first calling
+	// startOSCARSession, so mint a cookie + BOS address on demand here.
+	if len(session.OSCARCookie) == 0 {
+		if cookie, err := h.createOSCARCookie(session); err == nil {
+			host, port := h.Config.GetBOSAddress()
+			session.OSCARCookie = cookie
+			session.BOSHost = host
+			session.BOSPort = port
+			session.UseSSL = false
+		} else {
+			h.Logger.Error("failed to mint OSCAR cookie for existing bridge", "error", err)
+		}
+	}
+
+	// Reuse the bridge details recorded on the session.
 	if len(session.OSCARCookie) > 0 {
 		resp := h.buildResponse(session.BOSHost, session.BOSPort, session.OSCARCookie, session.UseSSL, false)
 		h.sendResponse(w, r, resp)

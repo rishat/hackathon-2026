@@ -907,10 +907,19 @@ type SNAC_0x04_0x07_ICBMChannelMsgToClient struct {
 // ICBMFragmentList creates an ICBM fragment list for an instant message
 // payload.
 func ICBMFragmentList(text string) ([]ICBMCh1Fragment, error) {
+	// ASCII stays ASCII; non-ASCII runes (e.g. Cyrillic) are encoded as
+	// Windows-1251 under the ASCII charset flag. Classic Russian ICQ clients
+	// (ICQ Lite) read incoming text as single-byte CP1251 and ignore the
+	// Unicode charset flag, so UCS-2 would render as garbage (low-byte only).
+	charset := uint16(ICBMMessageEncodingASCII)
+	payload := []byte(text)
+	if !isASCIIString(text) {
+		payload = encodeCP1251(text)
+	}
 	msg := ICBMCh1Message{
-		Charset:  ICBMMessageEncodingASCII,
+		Charset:  charset,
 		Language: 0, // not clear what this means, but it works
-		Text:     []byte(text),
+		Text:     payload,
 	}
 	msgBuf := bytes.Buffer{}
 	if err := MarshalBE(msg, &msgBuf); err != nil {
@@ -954,7 +963,12 @@ func UnmarshalICBMMessageText(b []byte) (string, error) {
 			if msg.Charset == ICBMMessageEncodingUnicode {
 				return decodeUCS2BE(msg.Text), nil
 			}
-			return string(msg.Text), nil
+			// ASCII (0x00) and Latin-1 (0x03) are declared, but Russian ICQ
+			// clients (e.g. ICQ Lite) actually send Windows-1251 bytes under
+			// the ASCII flag. Decode as CP1251: it is a strict superset of
+			// ASCII, so 7-bit text is unaffected, while high bytes become the
+			// correct Cyrillic runes instead of invalid UTF-8.
+			return decodeCP1251(msg.Text), nil
 		}
 	}
 
@@ -976,6 +990,107 @@ func decodeUCS2BE(data []byte) string {
 	}
 	return string(runes)
 }
+
+// isASCIIString reports whether s contains only 7-bit ASCII bytes.
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// encodeUCS2BE encodes a UTF-8 string as UCS-2 big-endian (BMP only). Runes
+// outside the BMP are replaced with U+FFFD, matching classic client behavior.
+func encodeUCS2BE(s string) []byte {
+	buf := make([]byte, 0, len(s)*2)
+	for _, r := range s {
+		if r > 0xFFFF {
+			r = 0xFFFD
+		}
+		buf = append(buf, byte(r>>8), byte(r))
+	}
+	return buf
+}
+
+// cp1251High maps Windows-1251 bytes 0x80..0xFF to their Unicode runes. Bytes
+// 0x00..0x7F are identical to ASCII and handled directly in decodeCP1251.
+var cp1251High = [128]rune{
+	0x0402, 0x0403, 0x201A, 0x0453, 0x201E, 0x2026, 0x2020, 0x2021, // 80-87
+	0x20AC, 0x2030, 0x0409, 0x2039, 0x040A, 0x040C, 0x040B, 0x040F, // 88-8F
+	0x0452, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, // 90-97
+	0xFFFD, 0x2122, 0x0459, 0x203A, 0x045A, 0x045C, 0x045B, 0x045F, // 98-9F
+	0x00A0, 0x040E, 0x045E, 0x0408, 0x00A4, 0x0490, 0x00A6, 0x00A7, // A0-A7
+	0x0401, 0x00A9, 0x0404, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x0407, // A8-AF
+	0x00B0, 0x00B1, 0x0406, 0x0456, 0x0491, 0x00B5, 0x00B6, 0x00B7, // B0-B7
+	0x0451, 0x2116, 0x0454, 0x00BB, 0x0458, 0x0405, 0x0455, 0x0457, // B8-BF
+	0x0410, 0x0411, 0x0412, 0x0413, 0x0414, 0x0415, 0x0416, 0x0417, // C0-C7
+	0x0418, 0x0419, 0x041A, 0x041B, 0x041C, 0x041D, 0x041E, 0x041F, // C8-CF
+	0x0420, 0x0421, 0x0422, 0x0423, 0x0424, 0x0425, 0x0426, 0x0427, // D0-D7
+	0x0428, 0x0429, 0x042A, 0x042B, 0x042C, 0x042D, 0x042E, 0x042F, // D8-DF
+	0x0430, 0x0431, 0x0432, 0x0433, 0x0434, 0x0435, 0x0436, 0x0437, // E0-E7
+	0x0438, 0x0439, 0x043A, 0x043B, 0x043C, 0x043D, 0x043E, 0x043F, // E8-EF
+	0x0440, 0x0441, 0x0442, 0x0443, 0x0444, 0x0445, 0x0446, 0x0447, // F0-F7
+	0x0448, 0x0449, 0x044A, 0x044B, 0x044C, 0x044D, 0x044E, 0x044F, // F8-FF
+}
+
+// decodeCP1251 decodes Windows-1251 bytes into a UTF-8 string. ASCII bytes pass
+// through unchanged; high bytes map via cp1251High.
+func decodeCP1251(b []byte) string {
+	runes := make([]rune, 0, len(b))
+	for _, c := range b {
+		if c < 0x80 {
+			runes = append(runes, rune(c))
+		} else {
+			runes = append(runes, cp1251High[c-0x80])
+		}
+	}
+	return string(runes)
+}
+
+// cp1251Reverse maps Unicode runes back to Windows-1251 bytes, built from
+// cp1251High. Used to encode outgoing messages for classic single-byte clients.
+var cp1251Reverse = func() map[rune]byte {
+	m := make(map[rune]byte, 128)
+	for i, r := range cp1251High {
+		if r != 0xFFFD {
+			m[r] = byte(0x80 + i)
+		}
+	}
+	return m
+}()
+
+// encodeCP1251 encodes a UTF-8 string as Windows-1251 bytes. ASCII passes
+// through; representable Cyrillic/symbols map via cp1251Reverse; anything else
+// becomes '?'. Classic Russian ICQ clients (ICQ Lite) read incoming text as
+// single-byte CP1251 and do not honor the Unicode charset flag, so this is the
+// interoperable encoding for outgoing messages.
+func encodeCP1251(s string) []byte {
+	buf := make([]byte, 0, len(s))
+	for _, r := range s {
+		switch {
+		case r < 0x80:
+			buf = append(buf, byte(r))
+		default:
+			if b, ok := cp1251Reverse[r]; ok {
+				buf = append(buf, b)
+			} else {
+				buf = append(buf, '?')
+			}
+		}
+	}
+	return buf
+}
+
+// EncodeCP1251Str converts a UTF-8 string to a string holding Windows-1251
+// bytes, for ICQ protocol fields (names, city, etc.) consumed by classic
+// single-byte clients.
+func EncodeCP1251Str(s string) string { return string(encodeCP1251(s)) }
+
+// DecodeCP1251Str converts a string holding Windows-1251 bytes (as received
+// from a classic ICQ client) back to a UTF-8 string.
+func DecodeCP1251Str(s string) string { return decodeCP1251([]byte(s)) }
 
 // MarshalICBMFragmentList serializes an ICBM fragment list for an ICBM channel 1
 // message. This is the inverse of UnmarshalICBMMessageText's internal unmarshaling.
