@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -139,11 +140,34 @@ func (s *WebAPISession) handleIncomingIM(msg wire.SNACMessage) {
 		return
 	}
 
-	// Extract message text from TLV data
+	// Extract message text. Channel 1 (AIM-style IM) carries the text in TLV
+	// 0x02 as an ICBM fragment list. Classic ICQ clients (ICQ Lite/2003) send
+	// online IMs on channel 2 ("advanced"/server-relayed messages): TLV 0x05
+	// (ICBMTLVData) holds an ICBMCh2Fragment whose nested TLV 0x2711
+	// (ICBMRdvTLVTagsSvcData) contains the message. Without the channel-2 path
+	// the bridge silently drops every ICQ-to-proxy message.
 	var messageText string
 	if msgData, hasMsg := body.Bytes(wire.ICBMTLVAOLIMData); hasMsg {
 		if text, err := wire.UnmarshalICBMMessageText(msgData); err == nil {
 			messageText = text
+		}
+	}
+	if messageText == "" {
+		if raw, hasData := body.Bytes(wire.ICBMTLVData); hasData {
+			var frag wire.ICBMCh2Fragment
+			if err := wire.UnmarshalBE(&frag, bytes.NewReader(raw)); err == nil {
+				if svcData, hasSvc := frag.Bytes(wire.ICBMRdvTLVTagsSvcData); hasSvc {
+					if text, err := wire.UnmarshalICBMCh2MessageText(svcData); err == nil {
+						messageText = text
+					} else if s.logger != nil {
+						// Keep the raw blob available for one-shot offset fixes if a
+						// client uses an unexpected channel-2 layout.
+						s.logger.Debug("handleIncomingIM: unparsed channel-2 message",
+							"sender", body.ScreenName,
+							"svcDataHex", hex.EncodeToString(svcData))
+					}
+				}
+			}
 		}
 	}
 

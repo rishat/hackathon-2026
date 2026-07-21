@@ -8,8 +8,8 @@
 Настройка:
   1. В портале: Разработчикам -> Другое -> Входящий вебхук.
      Права (scope): im, user. Скопируй URL вида:
-       https://bitrix24.team/rest/123/xxxxxxxxxxxxxxxx/
-  2. export B24_WEBHOOK="https://bitrix24.team/rest/123/xxxxxxxxxxxxxxxx/"
+       https://<your-portal>/rest/123/xxxxxxxxxxxxxxxx/
+  2. export B24_WEBHOOK="https://<your-portal>/rest/123/xxxxxxxxxxxxxxxx/"
 
 Примеры:
   python3 b24_send.py whoami                 # кто владелец вебхука

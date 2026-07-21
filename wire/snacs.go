@@ -963,16 +963,128 @@ func UnmarshalICBMMessageText(b []byte) (string, error) {
 			if msg.Charset == ICBMMessageEncodingUnicode {
 				return decodeUCS2BE(msg.Text), nil
 			}
-			// ASCII (0x00) and Latin-1 (0x03) are declared, but Russian ICQ
-			// clients (e.g. ICQ Lite) actually send Windows-1251 bytes under
-			// the ASCII flag. Decode as CP1251: it is a strict superset of
-			// ASCII, so 7-bit text is unaffected, while high bytes become the
-			// correct Cyrillic runes instead of invalid UTF-8.
+			// Some ICQ clients (e.g. ICQ 2001b) send UTF-16LE text under a
+			// non-Unicode charset flag — detect and decode that first.
+			if looksUTF16LE(msg.Text) {
+				return decodeUTF16LE(msg.Text), nil
+			}
+			// Otherwise: ASCII (0x00)/Latin-1 (0x03) declared, but Russian ICQ
+			// clients (e.g. ICQ Lite) actually send Windows-1251 bytes. Decode
+			// as CP1251 (superset of ASCII, so 7-bit text is unaffected).
 			return decodeCP1251(msg.Text), nil
 		}
 	}
 
 	return "", errors.New("unable to find message fragment")
+}
+
+// UnmarshalICBMCh2MessageText extracts the plain message text from an ICQ
+// channel-2 ("advanced" / server-relayed) message. Param b is the value of the
+// nested TLV 0x2711 (ICBMRdvTLVTagsSvcData) carried inside the ICBMCh2Fragment
+// of TLV 0x05 (ICBMTLVData). Classic ICQ clients (ICQ 2000-2003/Lite) send
+// online IMs on channel 2, not channel 1.
+//
+// The 0x2711 blob is little-endian and consists of one or two length-prefixed
+// identification blocks followed by the message properties:
+//
+//	uint16   len          ; length of protocol/plugin identification block -> skip
+//	byte[len]             ; (an optional second uint16-prefixed block)     -> skip
+//	uint8    msgType
+//	uint8    msgFlags
+//	uint16   status
+//	uint16   priority
+//	uint16   textLen      ; number of text bytes, usually including trailing NUL
+//	byte[textLen] text    ; CP1251, or UTF-16LE when so encoded
+//
+// The number of leading identification blocks varies between clients, so the
+// plausible layouts are tried and the first that yields sane, mostly-printable
+// text wins. A trailing scan handles clients whose header layout differs.
+func UnmarshalICBMCh2MessageText(b []byte) (string, error) {
+	for _, nBlocks := range []int{2, 1, 0} {
+		if text, ok := parseICQCh2Message(b, nBlocks); ok {
+			return text, nil
+		}
+	}
+	if text, ok := scanICQCh2MessageTail(b); ok {
+		return text, nil
+	}
+	return "", errors.New("unable to locate channel-2 message text")
+}
+
+// parseICQCh2Message tries to decode the message text assuming nBlocks leading
+// uint16-length-prefixed identification blocks.
+func parseICQCh2Message(b []byte, nBlocks int) (string, bool) {
+	off := 0
+	for i := 0; i < nBlocks; i++ {
+		if off+2 > len(b) {
+			return "", false
+		}
+		off += 2 + int(binary.LittleEndian.Uint16(b[off:]))
+		if off > len(b) {
+			return "", false
+		}
+	}
+	// msgType(1) + msgFlags(1) + status(2) + priority(2) = 6 bytes, then textLen(2).
+	if off+8 > len(b) {
+		return "", false
+	}
+	off += 6
+	textLen := int(binary.LittleEndian.Uint16(b[off:]))
+	off += 2
+	if textLen == 0 || off+textLen > len(b) {
+		return "", false
+	}
+	return decodeICQText(b[off : off+textLen])
+}
+
+// scanICQCh2MessageTail is a fallback for clients whose header layout differs:
+// it looks for a uint16 length prefix whose text runs to (near) the end of the
+// blob, which is the common shape of a plain, trailer-less message.
+func scanICQCh2MessageTail(b []byte) (string, bool) {
+	for off := 0; off+2 <= len(b); off++ {
+		textLen := int(binary.LittleEndian.Uint16(b[off:]))
+		if textLen < 2 {
+			continue
+		}
+		start := off + 2
+		// exact fit (plain message) or a small trailer (e.g. RTF colour block)
+		if start+textLen == len(b) {
+			if text, ok := decodeICQText(b[start : start+textLen]); ok {
+				return text, true
+			}
+		}
+	}
+	return "", false
+}
+
+// decodeICQText trims the trailing NUL and decodes CP1251/UTF-16LE bytes to
+// UTF-8, rejecting mostly-binary input that indicates a mis-aligned parse.
+func decodeICQText(raw []byte) (string, bool) {
+	text := bytes.TrimRight(raw, "\x00")
+	if len(text) == 0 || !looksLikeICQText(text) {
+		return "", false
+	}
+	if looksUTF16LE(text) {
+		return decodeUTF16LE(text), true
+	}
+	return decodeCP1251(text), true
+}
+
+// looksLikeICQText reports whether b is plausibly human-readable message text.
+// It is used to reject mis-aligned parses of the channel-2 blob. Interior NULs
+// are tolerated for UTF-16LE; other C0 control bytes (except tab/CR/LF) count
+// against it.
+func looksLikeICQText(b []byte) bool {
+	ctrl := 0
+	for _, c := range b {
+		if c == 0x00 {
+			continue
+		}
+		if c < 0x20 && c != 0x09 && c != 0x0a && c != 0x0d {
+			ctrl++
+		}
+	}
+	return ctrl*4 <= len(b)
 }
 
 // decodeUCS2BE converts UCS-2 big-endian encoded bytes to a Go UTF-8 string.
@@ -1033,6 +1145,36 @@ var cp1251High = [128]rune{
 	0x0438, 0x0439, 0x043A, 0x043B, 0x043C, 0x043D, 0x043E, 0x043F, // E8-EF
 	0x0440, 0x0441, 0x0442, 0x0443, 0x0444, 0x0445, 0x0446, 0x0447, // F0-F7
 	0x0448, 0x0449, 0x044A, 0x044B, 0x044C, 0x044D, 0x044E, 0x044F, // F8-FF
+}
+
+// looksUTF16LE heuristically detects UTF-16 little-endian text: even length and
+// most high bytes (odd indices) small (<=0x08), which holds for ASCII (0x00) and
+// Cyrillic (0x04). Single-byte CP1251 text fails this (its high bytes are >0x08).
+func looksUTF16LE(b []byte) bool {
+	if len(b) < 2 || len(b)%2 != 0 {
+		return false
+	}
+	small, total := 0, 0
+	for i := 1; i < len(b); i += 2 {
+		total++
+		if b[i] <= 0x08 {
+			small++
+		}
+	}
+	return total > 0 && small*2 >= total
+}
+
+// decodeUTF16LE converts UTF-16 little-endian bytes to a UTF-8 string.
+func decodeUTF16LE(b []byte) string {
+	runes := make([]rune, 0, len(b)/2)
+	for i := 0; i+1 < len(b); i += 2 {
+		r := rune(uint16(b[i]) | uint16(b[i+1])<<8)
+		if r == 0 {
+			continue
+		}
+		runes = append(runes, r)
+	}
+	return string(runes)
 }
 
 // decodeCP1251 decodes Windows-1251 bytes into a UTF-8 string. ASCII bytes pass

@@ -115,6 +115,18 @@ func (s *ICBMService) ChannelMsgToHost(ctx context.Context, instance *state.Sess
 
 	recipSess := s.sessionRetriever.RetrieveSession(recip)
 	if recipSess == nil {
+		s.logger.DebugContext(ctx, "ICBM recipient session not live -> offline path",
+			"sender", instance.IdentScreenName().String(),
+			"recipient", recip.String(),
+			"channel", inBody.ChannelID)
+	} else {
+		s.logger.DebugContext(ctx, "ICBM recipient session live -> live delivery",
+			"sender", instance.IdentScreenName().String(),
+			"recipient", recip.String(),
+			"instances", recipSess.InstanceCount(),
+			"channel", inBody.ChannelID)
+	}
+	if recipSess == nil {
 		// check for TLV that indicates that the message should be saved offline.
 		// For AIM 6/7, this is only set if the sender has the recipient on
 		// their buddy list and they've seen them online at least once.

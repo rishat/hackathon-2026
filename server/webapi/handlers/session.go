@@ -19,6 +19,33 @@ import (
 	"github.com/mk6i/open-oscar-server/wire"
 )
 
+// icqPresenceProtoVersion is the ICQ direct-connect protocol version advertised
+// for headless WIM/bridge ICQ sessions that never send SNAC(0x01,0x1E). Value 9
+// matches the protocol version reported by ICQ 2001b/2002+ clients, so the
+// account presents as a genuine online ICQ user to native ICQ clients.
+const icqPresenceProtoVersion uint16 = 9
+
+// icqPresenceCaps returns the capability UUIDs advertised in the presence
+// (TLV 0x0D of SNAC 0x03,0x0B) for a headless WIM/bridge ICQ session. A native
+// ICQ client publishes these via SNAC(0x02,0x04) SetInfo at sign-on; a bridge
+// session never does, and native ICQ clients treat an ICQ contact with no
+// capabilities as offline. This is the standard ICQ 2001-2003/Lite text-client
+// capability set (identity + UTF-8/RTF messaging); it intentionally omits
+// interactive capabilities (file transfer, direct/P2P ICBM) the bridge cannot
+// fulfil, and the ICQ interop/games/voice caps the server strips from real
+// clients (see foodgroup.omitCaps).
+func icqPresenceCaps() [][16]byte {
+	// Непустой набор capabilities обязателен: нативный ICQ-клиент трактует
+	// ICQ-контакт без capabilities как офлайн (белая ромашка). Отправку это
+	// больше не ломает — приём ICBM channel 2 теперь разбирается.
+	return [][16]byte{
+		wire.CapUTF8Messages,
+		wire.CapRTFMessages,
+		wire.CapUnknownICQ2001_2002,
+		wire.CapUnknownICQLite,
+	}
+}
+
 // SessionHandler handles Web AIM API session management endpoints.
 type SessionHandler struct {
 	SessionManager      *state.WebAPISessionManager
@@ -303,6 +330,31 @@ func (h *SessionHandler) StartSession(w http.ResponseWriter, r *http.Request) {
 		// back. This must run after FeedbagService.Use, which otherwise
 		// overwrites the flag from stored prefs the web user may not have set.
 		oscarInstance.Session().SetTypingEventsEnabled(slices.Contains(events, "typing"))
+
+		// A native ICQ client establishes its ICQ presence at sign-on by sending
+		// SNAC(0x02,0x04) SetInfo (its capability UUIDs) and SNAC(0x01,0x1E)
+		// SetUserInfoFields (ICQ status + direct-connect info). A headless
+		// WIM/bridge session never sends either, so its buddy-arrival presence
+		// (TLV block of SNAC 0x03,0x0B) carries NO capabilities (TLV 0x0D omitted)
+		// and an all-zero ICQDCInfo (TLV 0x0C, ProtoVersion 0). Native ICQ clients
+		// (e.g. ICQ Lite) treat an ICQ contact (user-class ICQ bit set) that
+		// advertises no capabilities as not genuinely online and render it with the
+		// offline (white) flower, even though the arrival is delivered.
+		//
+		// Make the WIM ICQ session present like a real online ICQ client:
+		// advertise the standard ICQ capability set and a valid ICQ DC info (real
+		// protocol version; direct connection disabled — no IP/port — for a
+		// headless session). UIN != 0 means RegisterBOSSession classified this as
+		// an ICQ account and already set OServiceUserFlagICQ.
+		if oscarInstance.UIN() != 0 {
+			if len(oscarInstance.Session().Caps()) == 0 {
+				oscarInstance.SetCaps(icqPresenceCaps())
+			}
+			if dc := oscarInstance.ICQDCInfo(); dc.ProtoVersion == 0 {
+				dc.ProtoVersion = icqPresenceProtoVersion
+				oscarInstance.SetICQDCInfo(dc)
+			}
+		}
 
 		oscarInstance.SetSignonComplete()
 

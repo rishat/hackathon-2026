@@ -38,8 +38,15 @@ python3 sync_directory.py
 
 # 3. мост
 export BRIDGE_ME_UIN="<твой_bitrix_id>"
+# (опц.) боты-исключения и чат-контакты (напр. BitrixGPT)
+export BRIDGE_BOT_ALLOW="<bitrix_id_бота>"
+export BRIDGE_CHAT_CONTACTS="<proxy_uin>:<dialog_id>:<Имя>"
 python3 bridge.py
 ```
+
+> Личных идентификаторов в коде нет — портал, UIN, боты и чат-контакты задаются
+> через переменные окружения. Секреты (вебхуки) держи в `webhooks.local.txt`
+> (в `.gitignore`).
 
 ICQ-клиент подключить к `OSCAR_ADVERTISED_LISTENERS_PLAIN` (по умолчанию `:5190`),
 логин — свой UIN (при `DISABLE_AUTH=true` создастся автоматически).
@@ -53,8 +60,16 @@ ICQ-клиент подключить к `OSCAR_ADVERTISED_LISTENERS_PLAIN` (п�
 - `server/webapi/handlers/oscar_bridge.go` — `startOSCARSession` умеет отдавать BOS+cookie для
   сессии, созданной через `startSession` (нативный clientLogin-флоу libpurple).
 
+## Присутствие («ромашка»)
+
+Нативный ICQ-клиент считает контакт офлайн (белая ромашка), если у того нет
+capabilities. Прокси-сессии их не публикуют, поэтому сервер сам подставляет
+стандартный набор ICQ 2001-2003/Lite (identity + UTF-8/RTF-мессаджинг) и версию
+протокола 9 — контакт презентуется как живой ICQ-пользователь. См.
+`server/webapi/handlers/session.go` (`icqPresenceCaps`, `icqPresenceProtoVersion`).
+
 ## Известные ограничения
 
-- Присутствие (онлайн/офлайн «ромашка») у нативного ICQ-клиента может не отображаться —
-  прокси презентуются как AIM; ICQ-presence в доработке.
 - Один вебхук = один пользователь (гейт персональный).
+- Welcome-страница ICQ Lite (`welcome.html`/`welcome_server.py`) — экспериментальная,
+  перехват через `/etc/hosts` не доведён (см. хронику).

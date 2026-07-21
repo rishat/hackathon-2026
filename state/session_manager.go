@@ -291,6 +291,12 @@ func (s *InMemorySessionManager) RetrieveSession(screenName IdentScreenName) *Se
 		if rec.session.HasLiveInstances() {
 			return rec.session
 		}
+		// The session record exists but has no live instances (all closed, or
+		// none reached SetSignonComplete): the user looks offline for presence
+		// and IMs route to offline storage.
+		s.logger.Debug("RetrieveSession: record exists but no live instances",
+			"screenName", screenName.String(),
+			"instances", rec.session.InstanceCount())
 	}
 	return nil
 }

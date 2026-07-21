@@ -6,3 +6,8 @@ dist/
 certs/
 .vscode/
 .cursor/
+
+# Локальные секреты — НЕ коммитить (вебхуки Bitrix и т.п.)
+webhooks.local.txt
+*.local.txt
+oscar.sqlite
